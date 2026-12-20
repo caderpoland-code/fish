@@ -1,0 +1,966 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ASCII Fish Tank</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    /* Ensure zero scrollbars and crisp monospace rendering */
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #0b0f14;
+      font-family: 'JetBrains Mono', 'Fira Code', 'Courier New', Courier, monospace;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    #tank-container {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      cursor: crosshair;
+      background-color: var(--bg-color, #0b0f14);
+    }
+
+    #ascii-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* Subtle CRT vignette */
+    .vignette {
+      pointer-events: none;
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(circle at center, transparent 55%, rgba(0, 0, 0, 0.55) 100%);
+      z-index: 11;
+    }
+
+    /* Floating HUD fade behavior */
+    #hud {
+      transition: opacity 0.45s ease, transform 0.3s ease;
+      z-index: 30;
+    }
+
+    #hud.idle {
+      opacity: 0.08;
+    }
+
+    #hud:hover {
+      opacity: 1 !important;
+    }
+
+    /* Theme overrides via CSS custom properties */
+    .theme-green {
+      --bg-color: #050d07;
+      --ui-accent: #39ff14;
+      --ui-border: rgba(57, 255, 20, 0.35);
+      --ui-bg: rgba(5, 18, 8, 0.78);
+    }
+
+    .theme-amber {
+      --bg-color: #0f0903;
+      --ui-accent: #ffb000;
+      --ui-border: rgba(255, 176, 0, 0.35);
+      --ui-bg: rgba(24, 14, 4, 0.78);
+    }
+
+    .theme-color {
+      --bg-color: #0b0f14;
+      --ui-accent: #67e8f9;
+      --ui-border: rgba(103, 232, 249, 0.3);
+      --ui-bg: rgba(11, 15, 20, 0.78);
+    }
+
+    .hud-btn {
+      background: transparent;
+      border: none;
+      color: var(--ui-accent);
+      opacity: 0.7;
+      transition: opacity 0.15s ease;
+      cursor: pointer;
+    }
+
+    .hud-btn:hover {
+      opacity: 1;
+      text-decoration: underline;
+    }
+
+    /* Toast notification */
+    #toast {
+      transition: opacity 0.3s ease, transform 0.3s ease;
+      z-index: 40;
+    }
+
+    /* Floating hover tooltip for inspecting fish/animals */
+    #hover-tooltip {
+      z-index: 35;
+      pointer-events: none;
+      transition: opacity 0.12s ease;
+    }
+  </style>
+</head>
+<body class="theme-color">
+  <!-- Main tank wrapper that can be moved into Picture-in-Picture -->
+  <div id="tank-container" title="Click anywhere to drop fish food">
+    <canvas id="ascii-canvas"></canvas>
+    <div class="vignette"></div>
+
+    <!-- Minimal floating HUD toolbar -->
+    <div id="hud" class="fixed top-3 right-3 flex flex-wrap items-center justify-end gap-3 max-w-[95vw] text-xs font-mono" style="color: var(--ui-accent);">
+      <button id="btn-feed" class="hud-btn" title="Drop food">feed</button>
+      <button id="btn-add" class="hud-btn" title="Add a random fish">+fish</button>
+      <button id="btn-names" class="hud-btn" title="Toggle floating name labels">names:off</button>
+      <button id="btn-pip" class="hud-btn" title="Pop out floating corner window">popout</button>
+      <button id="btn-fs" class="hud-btn" title="Toggle fullscreen">full</button>
+    </div>
+
+    <!-- Subtle hint in bottom-left that fades with HUD -->
+    <div id="status-badge" class="fixed bottom-2.5 left-3 z-20 pointer-events-none text-[11px] font-mono opacity-40" style="color: var(--ui-accent);">
+      click water to feed • hover/click fish to name
+    </div>
+
+    <!-- Pure floating text tooltip shown when hovering a fish or animal -->
+    <div id="hover-tooltip" class="fixed hidden text-[11px] font-mono whitespace-nowrap"
+         style="color: var(--ui-accent); text-shadow: 0 1px 4px rgba(0,0,0,0.95);">
+      <div id="tooltip-title" class="leading-tight"></div>
+      <div id="tooltip-sub" class="opacity-60 text-[10px] leading-tight"></div>
+    </div>
+
+    <!-- Non-blocking plain-text toast message (never uses alert) -->
+    <div id="toast" class="fixed bottom-5 left-1/2 -translate-x-1/2 pointer-events-none opacity-0 translate-y-2 text-xs font-mono"
+         style="color: var(--ui-accent); text-shadow: 0 1px 4px rgba(0,0,0,0.95);">
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // ============================================================
+      // Configuration & Themes
+      // ============================================================
+      const THEMES = [
+        {
+          id: 'color',
+          label: 'Color',
+          bodyClass: 'theme-color',
+          bg: '#0b0f14',
+          water: ['#38bdf8', '#22d3ee', '#0ea5e9'],
+          sand: ['#d6a868', '#c2924e', '#a67b42'],
+          pebble: ['#94a3b8', '#64748b', '#cbd5e1'],
+          kelp: ['#16a34a', '#22c55e', '#4ade80', '#15803d'],
+          bubble: ['#bae6fd', '#e0f2fe', '#7dd3fc'],
+          food: ['#fef08a', '#fde047', '#fbbf24'],
+          fishColors: ['#fb923c', '#facc15', '#f472b6', '#22d3ee', '#a78bfa', '#f87171', '#34d399'],
+          crabColor: '#f87171',
+          pufferColor: '#fde047'
+        },
+        {
+          id: 'green',
+          label: 'Green',
+          bodyClass: 'theme-green',
+          bg: '#050d07',
+          water: ['#22c55e', '#4ade80', '#16a34a'],
+          sand: ['#15803d', '#166534', '#22c55e'],
+          pebble: ['#4ade80', '#16a34a'],
+          kelp: ['#16a34a', '#22c55e', '#4ade80'],
+          bubble: ['#86efac', '#bbf7d0'],
+          food: ['#dcfce7', '#bbf7d0'],
+          fishColors: ['#4ade80', '#86efac', '#22c55e', '#bbf7d0', '#39ff14'],
+          crabColor: '#4ade80',
+          pufferColor: '#86efac'
+        },
+        {
+          id: 'amber',
+          label: 'Amber',
+          bodyClass: 'theme-amber',
+          bg: '#0f0903',
+          water: ['#f59e0b', '#fbbf24', '#d97706'],
+          sand: ['#b45309', '#92400e', '#d97706'],
+          pebble: ['#fbbf24', '#b45309'],
+          kelp: ['#d97706', '#f59e0b', '#b45309'],
+          bubble: ['#fde68a', '#fef3c7'],
+          food: ['#fef3c7', '#fde047'],
+          fishColors: ['#fbbf24', '#f59e0b', '#fde68a', '#fb923c', '#ffb000'],
+          crabColor: '#fb923c',
+          pufferColor: '#fde68a'
+        }
+      ];
+
+      let currentThemeIndex = 0;
+      let showAllNames = false;
+
+      // ASCII Fish Species Definitions (right-facing and left-facing art)
+      const FISH_SPECIES = [
+        {
+          name: 'classic',
+          right: ['><(((°>'],
+          left:  ['<°)))><'],
+          speedRange: [0.35, 0.75],
+          type: 'swim'
+        },
+        {
+          name: 'dart',
+          right: ['><>'],
+          left:  ['<><'],
+          speedRange: [0.7, 1.3],
+          type: 'swim'
+        },
+        {
+          name: 'minnow',
+          right: ['>°>'],
+          left:  ['<°<'],
+          speedRange: [0.6, 1.1],
+          type: 'swim'
+        },
+        {
+          name: 'fancy',
+          right: ['>=(((*>'],
+          left:  ['<*)))='],
+          speedRange: [0.3, 0.65],
+          type: 'swim'
+        },
+        {
+          name: 'angelfish',
+          right: [
+            '  /)  ',
+            '><(((°>',
+            '  \\)  '
+          ],
+          left: [
+            '  (\\  ',
+            '<°)))><',
+            '  (/  '
+          ],
+          speedRange: [0.22, 0.45],
+          type: 'swim'
+        },
+        {
+          name: 'puffer',
+          right: ['=(°o°)>'],
+          left:  ['<(°o°)='],
+          speedRange: [0.18, 0.35],
+          type: 'swim'
+        }
+      ];
+
+      // ============================================================
+      // DOM Elements & Canvas State
+      // ============================================================
+      const tankContainer = document.getElementById('tank-container');
+      const canvas = document.getElementById('ascii-canvas');
+      const ctx = canvas.getContext('2d');
+      const hudEl = document.getElementById('hud');
+      const statusBadge = document.getElementById('status-badge');
+      const toastEl = document.getElementById('toast');
+
+      const hoverTooltip = document.getElementById('hover-tooltip');
+      const tooltipTitle = document.getElementById('tooltip-title');
+      const tooltipSub = document.getElementById('tooltip-sub');
+
+      const btnFeed = document.getElementById('btn-feed');
+      const btnAdd = document.getElementById('btn-add');
+      const btnNames = document.getElementById('btn-names');
+      const btnPip = document.getElementById('btn-pip');
+      const btnFs = document.getElementById('btn-fs');
+
+      // Active window reference (changes when popped out to PiP)
+      let activeWin = window;
+      let pipWindow = null;
+
+      // Grid metrics
+      let cols = 80;
+      let rows = 28;
+      let charW = 10;
+      let charH = 18;
+      let fontSize = 15;
+      let surfaceRow = 2;
+
+      // Simulation entities
+      let fishes = [];
+      let kelpList = [];
+      let bubbles = [];
+      let foods = [];
+      let floorHeights = [];
+      let floorChars = [];
+      let crab = null;
+
+      // Hover & naming state
+      let hoveredEntity = null;
+      let lastPointerX = 0;
+      let lastPointerY = 0;
+
+      // Timing for ~12 FPS authentic ASCII tick
+      const TICK_MS = 85;
+      let lastTickTime = 0;
+      let tickCount = 0;
+      let toastTimer = null;
+      let idleTimer = null;
+
+      // ============================================================
+      // Utility Functions
+      // ============================================================
+      function rand(min, max) {
+        return Math.random() * (max - min) + min;
+      }
+
+      function randInt(min, max) {
+        return Math.floor(rand(min, max + 1));
+      }
+
+      function pick(arr) {
+        return arr[Math.floor(Math.random() * arr.length)];
+      }
+
+      function showToast(msg, duration = 2600) {
+        toastEl.textContent = msg;
+        toastEl.classList.remove('opacity-0', 'translate-y-2');
+        toastEl.classList.add('opacity-100', 'translate-y-0');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          toastEl.classList.remove('opacity-100', 'translate-y-0');
+          toastEl.classList.add('opacity-0', 'translate-y-2');
+        }, duration);
+      }
+
+      function resetHudIdle() {
+        hudEl.classList.remove('idle');
+        statusBadge.style.opacity = '0.45';
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          hudEl.classList.add('idle');
+          statusBadge.style.opacity = '0.08';
+        }, 3200);
+      }
+
+      // ============================================================
+      // Grid Sizing & Environment Generation
+      // ============================================================
+      function resizeCanvas() {
+        const w = tankContainer.clientWidth || activeWin.innerWidth;
+        const h = tankContainer.clientHeight || activeWin.innerHeight;
+        const dpr = Math.min(activeWin.devicePixelRatio || 1, 2);
+
+        // Scale font size slightly for tiny PiP windows vs full tabs
+        fontSize = w < 380 ? 12 : w < 640 ? 13 : 15;
+
+        canvas.width = Math.max(1, Math.floor(w * dpr));
+        canvas.height = Math.max(1, Math.floor(h * dpr));
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        ctx.font = `${fontSize}px "JetBrains Mono", "Fira Code", "Courier New", Courier, monospace`;
+        const measured = ctx.measureText('M');
+        charW = Math.max(6, measured.width);
+        charH = Math.max(12, Math.floor(fontSize * 1.24));
+
+        cols = Math.max(20, Math.floor(w / charW));
+        rows = Math.max(12, Math.floor(h / charH));
+        surfaceRow = Math.min(3, Math.max(1, Math.floor(rows * 0.08)));
+
+        generateEnvironment();
+      }
+
+      function generateEnvironment() {
+        // Generate uneven sand floor
+        floorHeights = new Array(cols);
+        floorChars = new Array(cols);
+        const baseFloor = rows - 2;
+        const sandPalette = ['.', '_', '.', '^', '.', '_', 'o', '.', 'O', '_'];
+
+        let h = 0;
+        for (let x = 0; x < cols; x++) {
+          if (x % 3 === 0) {
+            h += pick([-1, 0, 0, 1]);
+            h = Math.max(-1, Math.min(1, h));
+          }
+          floorHeights[x] = Math.min(rows - 1, Math.max(surfaceRow + 5, baseFloor + h));
+          floorChars[x] = pick(sandPalette);
+        }
+
+        // Generate swaying kelp stalks
+        kelpList = [];
+        const kelpCount = Math.max(2, Math.floor(cols / 10));
+        for (let i = 0; i < kelpCount; i++) {
+          const x = randInt(2, cols - 3);
+          const maxH = Math.max(3, Math.floor((rows - surfaceRow) * 0.48));
+          const minH = Math.min(3, maxH);
+          kelpList.push({
+            x,
+            height: randInt(minH, maxH),
+            phase: rand(0, Math.PI * 2),
+            colorIdx: i
+          });
+        }
+
+        // Keep existing fish within bounds
+        fishes.forEach((f) => {
+          f.x = Math.max(1, Math.min(cols - 8, f.x));
+          f.y = Math.max(surfaceRow + 2, Math.min(rows - 4, f.y));
+        });
+
+        // Initialize or reposition crab
+        if (!crab) {
+          crab = {
+            kind: 'crab',
+            name: '',
+            speciesLabel: 'crab',
+            x: Math.floor(cols * 0.25),
+            dir: 1,
+            stepTimer: 0
+          };
+        } else {
+          crab.x = Math.max(1, Math.min(cols - 9, crab.x));
+        }
+      }
+
+      // ============================================================
+      // Entity Creation
+      // ============================================================
+      function createFish(x, y) {
+        const theme = THEMES[currentThemeIndex];
+        const species = pick(FISH_SPECIES);
+        const dir = Math.random() < 0.5 ? 1 : -1;
+        const speed = rand(species.speedRange[0], species.speedRange[1]);
+        const artW = species.right[0].length;
+        const artH = species.right.length;
+        const color = species.name === 'puffer'
+          ? theme.pufferColor
+          : pick(theme.fishColors);
+
+        return {
+          kind: 'fish',
+          name: '',
+          speciesLabel: species.name,
+          species,
+          x: x !== undefined ? x : rand(2, Math.max(3, cols - artW - 2)),
+          y: y !== undefined ? y : rand(surfaceRow + 2, Math.max(surfaceRow + 3, rows - artH - 3)),
+          dir,
+          speed,
+          bobPhase: rand(0, Math.PI * 2),
+          colorIndex: randInt(0, 10),
+          color,
+          bubbleCooldown: randInt(20, 90)
+        };
+      }
+
+      // ============================================================
+      // Hit-Testing & Hover Tooltip Helpers
+      // ============================================================
+      function getEntityBounds(entity) {
+        if (entity.kind === 'crab') {
+          const crabY = Math.min(rows - 2, floorHeights[Math.min(cols - 1, Math.max(0, Math.floor(entity.x)))] - 1);
+          return { x: entity.x, y: crabY, w: 9, h: 1 };
+        }
+        const art = entity.dir === 1 ? entity.species.right : entity.species.left;
+        return { x: entity.x, y: entity.y, w: art[0].length, h: art.length };
+      }
+
+      function findEntityAt(gx, gy) {
+        const padX = 0.85;
+        const padY = 0.7;
+
+        // Check fish first (reverse order so top-rendered fish win)
+        for (let i = fishes.length - 1; i >= 0; i--) {
+          const f = fishes[i];
+          const b = getEntityBounds(f);
+          if (gx >= b.x - padX && gx <= b.x + b.w + padX && gy >= b.y - padY && gy <= b.y + b.h + padY) {
+            return f;
+          }
+        }
+
+        // Check crab
+        if (crab) {
+          const b = getEntityBounds(crab);
+          if (gx >= b.x - padX && gx <= b.x + b.w + padX && gy >= b.y - padY && gy <= b.y + b.h + padY) {
+            return crab;
+          }
+        }
+
+        return null;
+      }
+
+      function updateHoverTooltip() {
+        if (!hoveredEntity) {
+          hoverTooltip.classList.add('hidden');
+          tankContainer.style.cursor = 'crosshair';
+          return;
+        }
+
+        tankContainer.style.cursor = 'pointer';
+        const displayName = hoveredEntity.name ? hoveredEntity.name : 'Unnamed';
+        tooltipTitle.textContent = `${displayName} (${hoveredEntity.speciesLabel})`;
+        tooltipSub.textContent = hoveredEntity.name ? 'Click to rename' : 'Click to name';
+
+        hoverTooltip.classList.remove('hidden');
+
+        // Position tooltip cleanly above cursor without clipping viewport
+        const containerW = tankContainer.clientWidth || activeWin.innerWidth;
+        const containerH = tankContainer.clientHeight || activeWin.innerHeight;
+        const tipW = hoverTooltip.offsetWidth || 150;
+        const tipH = hoverTooltip.offsetHeight || 40;
+
+        let left = lastPointerX - tipW / 2;
+        let top = lastPointerY - tipH - 14;
+        left = Math.max(8, Math.min(containerW - tipW - 8, left));
+        if (top < 8) top = Math.min(containerH - tipH - 8, lastPointerY + 18);
+
+        hoverTooltip.style.left = `${left}px`;
+        hoverTooltip.style.top = `${top}px`;
+      }
+
+      function promptCreatureName(entity) {
+        hoverTooltip.classList.add('hidden');
+        const label = entity.name ? `Rename "${entity.name}" (${entity.speciesLabel}):` : `Name this ${entity.speciesLabel}:`;
+        const input = activeWin.prompt(label, entity.name || '');
+        if (input === null) return; // User clicked Cancel
+        const trimmed = input.trim().slice(0, 20);
+        entity.name = trimmed;
+        showToast(trimmed ? `Named "${trimmed}"!` : 'Name cleared.');
+        render();
+      }
+
+      function seedInitialFish() {
+        fishes = [];
+        const initialCount = Math.max(5, Math.min(11, Math.floor((cols * rows) / 260)));
+        for (let i = 0; i < initialCount; i++) {
+          fishes.push(createFish());
+        }
+      }
+
+      function dropFood(gridX, gridY) {
+        const count = randInt(4, 7);
+        for (let i = 0; i < count; i++) {
+          foods.push({
+            x: gridX + rand(-2.2, 2.2),
+            y: Math.max(surfaceRow + 0.5, gridY + rand(-0.6, 0.6)),
+            char: Math.random() < 0.5 ? '.' : '*',
+            vy: rand(0.14, 0.28),
+            sway: rand(0, Math.PI * 2)
+          });
+        }
+      }
+
+      function spawnBubble(x, y) {
+        bubbles.push({
+          x,
+          y,
+          vy: rand(0.28, 0.58),
+          stage: Math.random() < 0.6 ? 0 : 1,
+          sway: rand(0, Math.PI * 2)
+        });
+      }
+
+      // ============================================================
+      // Simulation Update (1 tick)
+      // ============================================================
+      function update() {
+        tickCount++;
+
+        // 1. Spawn ambient bubbles from the floor
+        if (Math.random() < 0.28 && bubbles.length < 28) {
+          const bx = randInt(1, cols - 2);
+          spawnBubble(bx, floorHeights[bx] - 1);
+        }
+
+        // 2. Update bubbles
+        for (let i = bubbles.length - 1; i >= 0; i--) {
+          const b = bubbles[i];
+          b.y -= b.vy;
+          b.x += Math.sin(tickCount * 0.25 + b.sway) * 0.12;
+          if (Math.random() < 0.08 && b.stage < 2) b.stage++;
+          if (b.y <= surfaceRow) {
+            bubbles.splice(i, 1);
+          }
+        }
+
+        // 3. Update sinking food
+        for (let i = foods.length - 1; i >= 0; i--) {
+          const f = foods[i];
+          f.y += f.vy;
+          f.x += Math.sin(tickCount * 0.2 + f.sway) * 0.08;
+          const fx = Math.max(0, Math.min(cols - 1, Math.floor(f.x)));
+          if (f.y >= floorHeights[fx]) {
+            f.y = floorHeights[fx] - 0.1;
+            f.vy = 0;
+            // Dissolve after sitting on floor a while
+            if (Math.random() < 0.015) {
+              foods.splice(i, 1);
+            }
+          }
+        }
+
+        // 4. Update fish (AI seeks nearest food, otherwise cruises calmly)
+        for (const f of fishes) {
+          const art = f.dir === 1 ? f.species.right : f.species.left;
+          const artW = art[0].length;
+          const artH = art.length;
+
+          // Look for nearest food
+          let targetFood = null;
+          let bestDist = 26;
+          for (const fd of foods) {
+            const dx = fd.x - (f.x + artW / 2);
+            const dy = fd.y - (f.y + artH / 2);
+            const d = Math.hypot(dx, dy);
+            if (d < bestDist) {
+              bestDist = d;
+              targetFood = fd;
+            }
+          }
+
+          if (targetFood) {
+            const dx = targetFood.x - (f.x + artW / 2);
+            const dy = targetFood.y - (f.y + artH / 2);
+            f.dir = dx >= 0 ? 1 : -1;
+            f.x += Math.sign(dx) * Math.min(Math.abs(dx), f.speed * 1.45);
+            f.y += Math.sign(dy) * Math.min(Math.abs(dy), 0.35);
+
+            // Eat food if close enough
+            if (Math.abs(dx) < 2.2 && Math.abs(dy) < 1.2) {
+              const idx = foods.indexOf(targetFood);
+              if (idx !== -1) {
+                foods.splice(idx, 1);
+                // Happy bubble burst
+                spawnBubble(f.dir === 1 ? f.x + artW : f.x, f.y);
+              }
+            }
+          } else {
+            f.x += f.dir * f.speed;
+            f.y += Math.sin(tickCount * 0.14 + f.bobPhase) * 0.08;
+
+            // Occasional random turn
+            if (Math.random() < 0.004) f.dir *= -1;
+          }
+
+          // Keep fish cleanly inside tank walls & flip on turn
+          if (f.x <= 1) {
+            f.x = 1;
+            f.dir = 1;
+          } else if (f.x + artW >= cols - 1) {
+            f.x = Math.max(1, cols - artW - 1);
+            f.dir = -1;
+          }
+
+          const minY = surfaceRow + 2;
+          const maxY = Math.max(minY + 1, rows - artH - 3);
+          if (f.y < minY) f.y = minY;
+          if (f.y > maxY) f.y = maxY;
+
+          // Occasional fish mouth bubble
+          f.bubbleCooldown--;
+          if (f.bubbleCooldown <= 0) {
+            f.bubbleCooldown = randInt(55, 160);
+            spawnBubble(f.dir === 1 ? f.x + artW : f.x, f.y + Math.floor(artH / 2));
+          }
+        }
+
+        // 5. Update bottom-dwelling crab
+        if (crab) {
+          crab.stepTimer++;
+          if (crab.stepTimer >= 4) {
+            crab.stepTimer = 0;
+            crab.x += crab.dir;
+            if (crab.x <= 1) crab.dir = 1;
+            if (crab.x >= cols - 7) crab.dir = -1;
+            if (Math.random() < 0.05) crab.dir *= -1;
+          }
+        }
+      }
+
+      // ============================================================
+      // Rendering to Canvas
+      // ============================================================
+      function drawChar(ch, gx, gy, color) {
+        const x = Math.floor(gx);
+        const y = Math.floor(gy);
+        if (x < 0 || x >= cols || y < 0 || y >= rows) return;
+        ctx.fillStyle = color;
+        ctx.fillText(ch, x * charW, y * charH + charH * 0.8);
+      }
+
+      function drawString(str, gx, gy, color) {
+        const y = Math.floor(gy);
+        if (y < 0 || y >= rows) return;
+        ctx.fillStyle = color;
+        for (let i = 0; i < str.length; i++) {
+          const ch = str[i];
+          if (ch === ' ') continue;
+          const x = Math.floor(gx) + i;
+          if (x < 0 || x >= cols) continue;
+          ctx.fillText(ch, x * charW, y * charH + charH * 0.8);
+        }
+      }
+
+      function render() {
+        const theme = THEMES[currentThemeIndex];
+        const w = canvas.width / Math.min(activeWin.devicePixelRatio || 1, 2);
+        const h = canvas.height / Math.min(activeWin.devicePixelRatio || 1, 2);
+
+        // Background
+        ctx.fillStyle = theme.bg;
+        ctx.fillRect(0, 0, w, h);
+
+        ctx.font = `${fontSize}px "JetBrains Mono", "Fira Code", "Courier New", Courier, monospace`;
+
+        // 1. Water surface waves (~, -, _)
+        const waveChars = ['~', '~', '-', '~', '_', '~'];
+        for (let x = 0; x < cols; x++) {
+          const waveIdx = Math.abs(Math.floor(x + tickCount * 0.6)) % waveChars.length;
+          const ch = waveChars[waveIdx];
+          const color = theme.water[(x + tickCount) % theme.water.length];
+          drawChar(ch, x, surfaceRow, color);
+          if (surfaceRow + 1 < rows && (x + tickCount) % 7 === 0) {
+            drawChar('-', x, surfaceRow + 1, theme.water[2] || theme.water[0]);
+          }
+        }
+
+        // 2. Swaying kelp / seaweed
+        for (const k of kelpList) {
+          const baseY = floorHeights[Math.min(cols - 1, Math.max(0, k.x))] - 1;
+          for (let h = 0; h < k.height; h++) {
+            const gy = baseY - h;
+            if (gy <= surfaceRow + 1) break;
+            const sway = Math.round(Math.sin(tickCount * 0.16 + k.phase + h * 0.45) * 0.75);
+            const ch = h === k.height - 1
+              ? (tickCount % 6 < 3 ? 'Y' : '*')
+              : sway > 0 ? ')' : sway < 0 ? '(' : '|';
+            const color = theme.kelp[(k.colorIdx + h) % theme.kelp.length];
+            drawChar(ch, k.x + sway, gy, color);
+          }
+        }
+
+        // 3. Substrate / Sand floor
+        for (let x = 0; x < cols; x++) {
+          const fy = floorHeights[x];
+          const ch = floorChars[x];
+          const isPebble = ch === 'o' || ch === 'O';
+          const color = isPebble
+            ? theme.pebble[x % theme.pebble.length]
+            : theme.sand[x % theme.sand.length];
+          drawChar(ch, x, fy, color);
+          // Fill below floor row to bottom edge
+          for (let y = fy + 1; y < rows; y++) {
+            drawChar((x + y) % 3 === 0 ? '.' : ' ', x, y, theme.sand[2] || theme.sand[0]);
+          }
+        }
+
+        // 4. Rising bubbles
+        const bubbleChars = ['.', 'o', 'O'];
+        for (const b of bubbles) {
+          const ch = bubbleChars[b.stage];
+          drawChar(ch, b.x, b.y, theme.bubble[b.stage % theme.bubble.length]);
+        }
+
+        // 5. Sinking food
+        for (const fd of foods) {
+          drawChar(fd.char, fd.x, fd.y, theme.food[tickCount % theme.food.length]);
+        }
+
+        // Helper to draw subtle selection brackets around a hovered entity
+        function drawHoverHighlight(entity) {
+          const b = getEntityBounds(entity);
+          const color = theme.bubble[1] || theme.water[0];
+          const midY = b.y + Math.floor(b.h / 2);
+          drawChar('[', b.x - 1, midY, color);
+          drawChar(']', b.x + b.w, midY, color);
+        }
+
+        // Helper to draw optional floating name label above a named creature
+        function drawFloatingName(entity) {
+          if (!showAllNames || !entity.name) return;
+          const b = getEntityBounds(entity);
+          const label = entity.name;
+          const labelX = Math.max(0, Math.min(cols - label.length, Math.round(b.x + b.w / 2 - label.length / 2)));
+          const labelY = Math.max(surfaceRow + 1, Math.floor(b.y) - 1);
+          drawString(label, labelX, labelY, theme.food[0] || theme.water[0]);
+        }
+
+        // 6. Bottom-dwelling crab
+        if (crab) {
+          const crabArt = tickCount % 4 < 2 ? '(V)o_o(V)' : '(\\/)o_o(\\/)';
+          const crabY = Math.min(rows - 2, floorHeights[Math.min(cols - 1, Math.max(0, crab.x))] - 1);
+          drawString(crabArt, crab.x, crabY, theme.crabColor);
+          if (hoveredEntity === crab) drawHoverHighlight(crab);
+          drawFloatingName(crab);
+        }
+
+        // 7. Swimming fish
+        for (const f of fishes) {
+          const art = f.dir === 1 ? f.species.right : f.species.left;
+          const color = theme.id === 'color'
+            ? f.color
+            : theme.fishColors[f.colorIndex % theme.fishColors.length];
+          for (let r = 0; r < art.length; r++) {
+            drawString(art[r], f.x, f.y + r, color);
+          }
+          if (hoveredEntity === f) drawHoverHighlight(f);
+          drawFloatingName(f);
+        }
+      }
+
+      // ============================================================
+      // Main Animation Loop
+      // ============================================================
+      function loop(timestamp) {
+        if (timestamp - lastTickTime >= TICK_MS) {
+          lastTickTime = timestamp;
+          update();
+          render();
+        }
+        activeWin.requestAnimationFrame(loop);
+      }
+
+      // ============================================================
+      // Interactions & Controls
+      // ============================================================
+      tankContainer.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('#hud')) return;
+        const rect = canvas.getBoundingClientRect();
+        const gx = (e.clientX - rect.left) / charW;
+        const gy = (e.clientY - rect.top) / charH;
+        const hit = findEntityAt(gx, gy);
+
+        if (hit) {
+          promptCreatureName(hit);
+          return;
+        }
+
+        dropFood(gx, gy);
+        resetHudIdle();
+      });
+
+      tankContainer.addEventListener('pointermove', (e) => {
+        resetHudIdle();
+        const rect = canvas.getBoundingClientRect();
+        lastPointerX = e.clientX - rect.left;
+        lastPointerY = e.clientY - rect.top;
+        const gx = lastPointerX / charW;
+        const gy = lastPointerY / charH;
+        hoveredEntity = findEntityAt(gx, gy);
+        updateHoverTooltip();
+      });
+
+      tankContainer.addEventListener('pointerleave', () => {
+        hoveredEntity = null;
+        updateHoverTooltip();
+      });
+
+      btnFeed.addEventListener('click', (e) => {
+        e.stopPropagation();
+        dropFood(rand(cols * 0.2, cols * 0.8), surfaceRow + 1);
+        showToast('Dropped fish food!');
+      });
+
+      btnAdd.addEventListener('click', (e) => {
+        e.stopPropagation();
+        fishes.push(createFish());
+        showToast(`Fish added (${fishes.length} total)`);
+      });
+
+      btnNames.addEventListener('click', (e) => {
+        e.stopPropagation();
+        showAllNames = !showAllNames;
+        btnNames.textContent = `names:${showAllNames ? 'on' : 'off'}`;
+        render();
+        showToast(showAllNames ? 'Floating names shown' : 'Floating names hidden');
+      });
+
+      btnFs.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const doc = tankContainer.ownerDocument;
+        if (!doc.fullscreenElement) {
+          doc.documentElement.requestFullscreen?.().catch(() => {
+            showToast('Fullscreen not permitted in this view.');
+          });
+        } else {
+          doc.exitFullscreen?.();
+        }
+      });
+
+      // Document Picture-in-Picture API ("Pop Out" floating corner widget)
+      btnPip.addEventListener('click', async (e) => {
+        e.stopPropagation();
+
+        if (pipWindow && !pipWindow.closed) {
+          pipWindow.close();
+          return;
+        }
+
+        if (!('documentPictureInPicture' in window)) {
+          showToast('Pop Out PiP needs Chrome 116+ outside an iframe.');
+          return;
+        }
+
+        try {
+          pipWindow = await window.documentPictureInPicture.requestWindow({
+            width: 360,
+            height: 220
+          });
+
+          // Copy styles into the floating PiP window
+          [...document.styleSheets].forEach((sheet) => {
+            try {
+              const cssRules = [...sheet.cssRules].map((r) => r.cssText).join('\n');
+              const style = pipWindow.document.createElement('style');
+              style.textContent = cssRules;
+              pipWindow.document.head.appendChild(style);
+            } catch {
+              if (sheet.href) {
+                const link = pipWindow.document.createElement('link');
+                link.rel = 'stylesheet';
+                link.href = sheet.href;
+                pipWindow.document.head.appendChild(link);
+              }
+            }
+          });
+
+          pipWindow.document.body.className = THEMES[currentThemeIndex].bodyClass;
+          pipWindow.document.body.style.margin = '0';
+          pipWindow.document.body.style.overflow = 'hidden';
+          pipWindow.document.body.appendChild(tankContainer);
+
+          activeWin = pipWindow;
+          btnPip.textContent = 'dock';
+
+          pipWindow.addEventListener('resize', resizeCanvas);
+          pipWindow.addEventListener('pagehide', () => {
+            document.body.className = THEMES[currentThemeIndex].bodyClass;
+            document.body.appendChild(tankContainer);
+            activeWin = window;
+            pipWindow = null;
+            btnPip.textContent = 'popout';
+            resizeCanvas();
+          });
+
+          resizeCanvas();
+          activeWin.requestAnimationFrame(loop);
+        } catch (err) {
+          showToast('Pop Out blocked by browser/iframe context.');
+        }
+      });
+
+      // Handle window resizing smoothly
+      window.addEventListener('resize', () => {
+        if (activeWin === window) resizeCanvas();
+      });
+
+      // Boot everything up
+      window.addEventListener('load', () => {
+        resizeCanvas();
+        seedInitialFish();
+        resetHudIdle();
+        render();
+        activeWin.requestAnimationFrame(loop);
+      });
+    })();
+  </script>
+</body>
+</html>
